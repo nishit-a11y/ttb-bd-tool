@@ -113,16 +113,83 @@ async function fetchSupabaseProposal(proposalId) {
         };
     });
 
-    // 4. Build material_cost_fees as array (one per selected game)
-    //    Uses material_cost_override if set, else material_cost from tb_activities
+    // 4. Fetch person_per_team from pricing_config (same table the CRM uses)
+    let person_per_team = 10; // safe fallback
+    try {
+        const pcRes = await fetch(
+            `${SUPABASE_URL}/rest/v1/pricing_config?config_key=eq.fees&select=config_value&limit=1`,
+            { headers }
+        );
+        if (pcRes.ok) {
+            const pcRows = await pcRes.json();
+            if (pcRows && pcRows[0] && pcRows[0].config_value && pcRows[0].config_value.person_per_team) {
+                person_per_team = Number(pcRows[0].config_value.person_per_team);
+            }
+        }
+    } catch (e) {
+        console.warn('[fetchSupabaseProposal] could not fetch pricing_config, defaulting person_per_team=10');
+    }
+
+    // 5. Build material_cost_fees — computed correctly per activity type, matching old BD Tool logic exactly:
+    //    Inperson 1-day : Math.round(day1_pax / person_per_team) * material_cost
+    //    Inperson 2-day : MAX( round(day1_pax/ppt)*mc, round(day2_pax/ppt)*mc )
+    //    Virtual  1-day : program_fee[ slab(day1_pax) ]
+    //    Virtual  2-day : program_fee[ slab(day1_pax) ] + program_fee[ slab(day2_pax) ]
+    //    Override set   : use material_cost_override directly (no calculation)
+    const _inpersonInfo = proposal.inperson_info || {};
+    const _virtualInfo  = proposal.virtual_info  || {};
+    const _isInperson   = !!proposal.is_inperson;
+    const _isVirtual    = !!proposal.is_virtual;
+
+    function _getVirtualSlab(participants) {
+        const p = Number(participants) || 0;
+        if (p <= 50)  return 0;
+        if (p <= 100) return 1;
+        if (p <= 200) return 2;
+        if (p <= 350) return 3;
+        return 4;
+    }
+
     const material_cost_fees = selectedGames.map((sg) => {
         const override = sg.material_cost_override;
         if (override !== undefined && override !== null && override !== '') return Number(override);
         const act = actMap[sg.tb_activity_id];
-        return act ? Number(act.material_cost || 0) : 0;
+        if (!act) return 0;
+
+        const gameType = (act.game_type || 'Inperson').toLowerCase();
+        const isVirtualGame = gameType === 'virtual';
+
+        if (isVirtualGame) {
+            // Virtual activity: use program_fee slab lookup
+            const programFee = Array.isArray(act.program_fee) ? act.program_fee : [0, 0, 0, 0, 0];
+            if (_isVirtual && (_virtualInfo.days === 2 || _virtualInfo.days === '2')) {
+                const pax1 = Number((_virtualInfo.day1 && _virtualInfo.day1.participants) || 30);
+                const pax2 = Number((_virtualInfo.day2 && _virtualInfo.day2.participants) || 30);
+                return Number(programFee[_getVirtualSlab(pax1)] || 0) + Number(programFee[_getVirtualSlab(pax2)] || 0);
+            } else {
+                const pax = Number((_virtualInfo.day1 && _virtualInfo.day1.participants) ||
+                                   (_inpersonInfo.day1 && _inpersonInfo.day1.participants) || 30);
+                return Number(programFee[_getVirtualSlab(pax)] || 0);
+            }
+        } else {
+            // Inperson activity: round(participants / person_per_team) * material_cost
+            const matCost = Number(act.material_cost || 0);
+            if (matCost === 0) return 0;
+            if (_isInperson && (_inpersonInfo.days === 2 || _inpersonInfo.days === '2')) {
+                const pax1 = Number((_inpersonInfo.day1 && _inpersonInfo.day1.participants) || 30);
+                const pax2 = Number((_inpersonInfo.day2 && _inpersonInfo.day2.participants) || 30);
+                const cost1 = Math.round(pax1 / person_per_team) * matCost;
+                const cost2 = Math.round(pax2 / person_per_team) * matCost;
+                return Math.max(cost1, cost2);
+            } else {
+                const pax = Number((_inpersonInfo.day1 && _inpersonInfo.day1.participants) ||
+                                   (_virtualInfo.day1 && _virtualInfo.day1.participants) || 30);
+                return Math.round(pax / person_per_team) * matCost;
+            }
+        }
     });
 
-    // 5. Normalize custom_notes: CRM stores {game_id, note}, generator expects {id, note}
+    // 6. Normalize custom_notes: CRM stores {game_id, note}, generator expects {id, note}
     let rawNotes = [];
     try {
         rawNotes = Array.isArray(proposal.custom_notes)
@@ -131,7 +198,7 @@ async function fetchSupabaseProposal(proposalId) {
     } catch (e) { rawNotes = []; }
     const normalizedNotes = rawNotes.map((n) => ({ id: n.game_id || n.id, note: n.note || '', image: n.image || '' }));
 
-    // 6. Build the data object matching generator's expected shape
+    // 7. Build the data object matching generator's expected shape
     const pricing = proposal.pricing || {};
     const facFee = pricing.facilitation_fee;
     const travelFee = pricing.travel_stay_meals;
