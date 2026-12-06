@@ -32,62 +32,227 @@ admin.initializeApp({
 
 const db = admin.firestore();
 
+// ── UUID detection (Supabase proposals use UUID format) ──────────────────────
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// ── Fetch proposal + game data from Supabase (for new CRM proposals) ─────────
+async function fetchSupabaseProposal(proposalId) {
+    const SUPABASE_URL = process.env.SUPABASE_URL;
+    const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
+
+    if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
+        throw new Error('SUPABASE_URL and SUPABASE_SERVICE_KEY env vars are required for UUID proposals');
+    }
+
+    const headers = {
+        'apikey': SUPABASE_SERVICE_KEY,
+        'Authorization': `Bearer ${SUPABASE_SERVICE_KEY}`,
+        'Content-Type': 'application/json',
+    };
+
+    // 1. Fetch proposal row
+    const propRes = await fetch(
+        `${SUPABASE_URL}/rest/v1/proposals?id=eq.${proposalId}&select=*&limit=1`,
+        { headers }
+    );
+    if (!propRes.ok) throw new Error(`Supabase proposals fetch failed: ${propRes.status}`);
+    const proposals = await propRes.json();
+    if (!proposals || proposals.length === 0) throw new Error(`Proposal ${proposalId} not found in Supabase`);
+    const proposal = proposals[0];
+
+    const selectedGames = Array.isArray(proposal.selected_games) ? proposal.selected_games : [];
+    const activityIds = selectedGames.map((sg) => sg.tb_activity_id).filter(Boolean);
+
+    // 2. Fetch tb_activities for the selected games
+    let activities = [];
+    if (activityIds.length > 0) {
+        const idsParam = `(${activityIds.map((id) => `"${id}"`).join(',')})`;
+        const actRes = await fetch(
+            `${SUPABASE_URL}/rest/v1/tb_activities?id=in.${idsParam}&select=*`,
+            { headers }
+        );
+        if (!actRes.ok) throw new Error(`Supabase tb_activities fetch failed: ${actRes.status}`);
+        activities = await actRes.json();
+    }
+
+    // 3. Build game_data array in the format generator.js expects
+    //    game.id  = UUID (must match data.game[] entries)
+    //    game.data = Firestore-shaped object
+    const actMap = {};
+    activities.forEach((a) => { actMap[a.id] = a; });
+
+    const game_data = activityIds.map((id) => {
+        const a = actMap[id];
+        if (!a) return { id, data: {} };
+        const outcomes = (a.outcomes_data && a.outcomes_data.outcomes) || [];
+        const objPoints = (a.objectives_data && a.objectives_data.points) || [];
+        const ws = a.welcome_slide || {};
+        return {
+            id,
+            data: {
+                game_name: a.game_name || '',
+                game_tagline: a.game_tagline || '',
+                game_image: a.game_image_url || '',
+                game_image1: a.game_image1_url || '',
+                game_image2: a.game_image2_url || '',
+                game_icon: a.game_icon_url || '',
+                game_logo: a.game_logo_url || '',
+                game_welcome_image: a.game_welcome_image_url || '',
+                game_welcome: ws.welcome || '',
+                game_outcome_1: outcomes[0] || '',
+                game_outcome_2: outcomes[1] || '',
+                game_outcome_3: outcomes[2] || '',
+                game_outcome_4: outcomes[3] || '',
+                game_obj_1: objPoints[0] || '',
+                game_obj_2: objPoints[1] || '',
+                game_obj_3: objPoints[2] || '',
+                format: a.format || 'activity',
+                program_modules: a.program_modules || [],
+                program_post: a.program_post || null,
+            },
+        };
+    });
+
+    // 4. Build material_cost_fees as array (one per selected game)
+    //    Uses material_cost_override if set, else material_cost from tb_activities
+    const material_cost_fees = selectedGames.map((sg) => {
+        const override = sg.material_cost_override;
+        if (override !== undefined && override !== null && override !== '') return Number(override);
+        const act = actMap[sg.tb_activity_id];
+        return act ? Number(act.material_cost || 0) : 0;
+    });
+
+    // 5. Normalize custom_notes: CRM stores {game_id, note}, generator expects {id, note}
+    let rawNotes = [];
+    try {
+        rawNotes = Array.isArray(proposal.custom_notes)
+            ? proposal.custom_notes
+            : (typeof proposal.custom_notes === 'string' ? JSON.parse(proposal.custom_notes) : []);
+    } catch (e) { rawNotes = []; }
+    const normalizedNotes = rawNotes.map((n) => ({ id: n.game_id || n.id, note: n.note || '', image: n.image || '' }));
+
+    // 6. Build the data object matching generator's expected shape
+    const pricing = proposal.pricing || {};
+    const facFee = pricing.facilitation_fee;
+    const travelFee = pricing.travel_stay_meals;
+    const addonFee = pricing.addon_fee;
+    const addonDesc = pricing.addon_description || '';
+    const oneDayFac = pricing.one_day_facilitation;
+
+    const objs = proposal.objectives || {};
+    // default_objective_info may be a string or array; generator uses it as an array
+    let defObjInfo = objs.default_objective_info || '';
+    if (typeof defObjInfo === 'string') {
+        // Try to parse as JSON array, else wrap in array
+        try { defObjInfo = JSON.parse(defObjInfo); } catch (e) {
+            defObjInfo = defObjInfo ? [defObjInfo] : [];
+        }
+    }
+
+    const data = {
+        company_name: proposal.company_name || '',
+        company_logo: proposal.company_logo_url || '',
+        inperson: !!proposal.is_inperson,
+        virtual: !!proposal.is_virtual,
+        inperson_info: proposal.inperson_info || { days: 1, location: '', day1: { date: '', time: 'Full Day', participants: 30 }, day2: { date: '', time: 'Full Day', participants: 30 } },
+        virtual_info: proposal.virtual_info || { days: 1, day1: { date: '', time: 'Extended', participants: 30 }, day2: { date: '', time: 'Extended', participants: 30 } },
+        game: activityIds,  // array of UUIDs — generator matches these against game_data[i].id
+        custom_notes: JSON.stringify(normalizedNotes),
+        display_month_only: !!(proposal.display_options && proposal.display_options.display_month_only),
+        on_actuals: !!(proposal.display_options && proposal.display_options.on_actuals),
+        remove_program_flow: !!(proposal.display_options && proposal.display_options.remove_program_flow),
+        default_objective: !!(objs.default_objective),
+        default_objective_info: defObjInfo,
+        custom_objective: !!(objs.custom_objective),
+        custom_objective_info: objs.custom_objective_info || '',
+        pricing: {
+            facilitation_fee: {
+                facilitation: Number(facFee) || 0,
+                travel_stay_meals: Number(travelFee) || 0,
+                addons: {
+                    description: addonDesc,
+                    fee: Number(addonFee) || 0,
+                },
+                one_day: oneDayFac ? { enabled: true, fee: Number(oneDayFac) } : { enabled: false, fee: 0 },
+            },
+            material_cost_games: Number(pricing.material_cost_games) || 0,
+            material_cost_fees,  // ← ARRAY: one entry per selected game
+        },
+    };
+
+    // Fetch objectives from Firestore (same as old path — shared resource)
+    const objs_snap = await db.collection('objectives').doc('L01kupuf27xPC4ZdDsq4').get();
+
+    return { data, game_data, objs_data: objs_snap.data() };
+}
+
 app.get("/api/generate/:id", async (req, res) => {
     try {
         const id = req.params.id;
-        const proposals = db.collection("proposals").doc(id);
-        const objs = db.collection("objectives").doc("L01kupuf27xPC4ZdDsq4");
-        const games = db.collection("games");
 
-        console.log(games)
-        const response = await proposals.get();
-        const obj_response = await objs.get();
-        const game_response = await games.get();
-        const game_data = game_response.docs.map((doc) => ({
-            id: doc.id,
-            data: doc.data(),
-        }));
+        let proposalData, game_data, objs_data;
 
-        // res.send(response.data())
+        if (UUID_REGEX.test(id)) {
+            // New CRM proposal stored in Supabase
+            console.log('[generate] UUID detected — fetching from Supabase:', id);
+            const result = await fetchSupabaseProposal(id);
+            proposalData = result.data;
+            game_data = result.game_data;
+            objs_data = result.objs_data;
+        } else {
+            // Legacy BD Tool proposal stored in Firestore
+            console.log('[generate] Firestore ID — fetching from Firestore:', id);
+            const response = await db.collection("proposals").doc(id).get();
+            const obj_response = await db.collection("objectives").doc("L01kupuf27xPC4ZdDsq4").get();
+            const game_response = await db.collection("games").get();
+            proposalData = response.data();
+            objs_data = obj_response.data();
+            game_data = game_response.docs.map((doc) => ({ id: doc.id, data: doc.data() }));
+        }
 
-        if (await gen.generate(response.data(), obj_response.data(), game_data)) {
+        if (await gen.generate(proposalData, objs_data, game_data)) {
             fs.readFile("/tmp/Report.pdf", (err, data) => {
-                if (err) {
-                    return res.status(500).send(err);
-                }
+                if (err) return res.status(500).send(err);
                 res.contentType("application/pdf");
                 res.send(data);
             });
         }
     } catch (error) {
-        res.status(500).send(error);
+        res.status(500).send('Generate error: ' + error.toString() + '\n' + (error.stack || ''));
     }
 });
 
 app.get("/api/preview/:id", async (req, res) => {
     try {
         const id = req.params.id;
-        const proposals = db.collection("proposals").doc(id);
-        const objs = db.collection("objectives").doc("L01kupuf27xPC4ZdDsq4");
-        const games = db.collection("games");
 
-        const response = await proposals.get();
-        const obj_response = await objs.get();
-        const game_response = await games.get();
-        const game_data = game_response.docs.map((doc) => ({
-            id: doc.id,
-            data: doc.data(),
-        }));
+        let proposalData, game_data, objs_data;
 
-        // res.send(response.data())
+        if (UUID_REGEX.test(id)) {
+            // New CRM proposal stored in Supabase
+            console.log('[preview] UUID detected — fetching from Supabase:', id);
+            const result = await fetchSupabaseProposal(id);
+            proposalData = result.data;
+            game_data = result.game_data;
+            objs_data = result.objs_data;
+        } else {
+            // Legacy BD Tool proposal stored in Firestore
+            console.log('[preview] Firestore ID — fetching from Firestore:', id);
+            const response = await db.collection("proposals").doc(id).get();
+            const obj_response = await db.collection("objectives").doc("L01kupuf27xPC4ZdDsq4").get();
+            const game_response = await db.collection("games").get();
+            proposalData = response.data();
+            objs_data = obj_response.data();
+            game_data = game_response.docs.map((doc) => ({ id: doc.id, data: doc.data() }));
+        }
 
-        let html = await gen.generate(response.data(), obj_response.data(), game_data, true);
+        let html = await gen.generate(proposalData, objs_data, game_data, true);
         if (!html) {
             return res.status(500).send('generate() returned empty');
         }
         res.send(html);
     } catch (error) {
-        res.status(500).send('Preview error: ' + error.toString() + '\n' + error.stack);
+        res.status(500).send('Preview error: ' + error.toString() + '\n' + (error.stack || ''));
     }
 });
 
