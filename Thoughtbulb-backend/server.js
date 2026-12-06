@@ -109,6 +109,10 @@ async function fetchSupabaseProposal(proposalId) {
                 format: a.format || 'activity',
                 program_modules: a.program_modules || [],
                 program_post: a.program_post || null,
+                // Learning model fields (from model_data JSONB column)
+                model_elements: (a.model_data && Array.isArray(a.model_data.elements)) ? a.model_data.elements : [],
+                model_type: (a.model_data && a.model_data.type) || '',
+                model_name: (a.model_data && a.model_data.name) || '',
             },
         };
     });
