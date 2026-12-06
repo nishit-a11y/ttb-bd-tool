@@ -87,6 +87,9 @@ async function fetchSupabaseProposal(proposalId) {
         const outcomes = (a.outcomes_data && a.outcomes_data.outcomes) || [];
         const objPoints = (a.objectives_data && a.objectives_data.points) || [];
         const ws = a.welcome_slide || {};
+        const dd = a.description_data || {};
+        const keyTitles = Array.isArray(dd.title) ? dd.title : [];
+        const keyDescs = Array.isArray(dd.description) ? dd.description : [];
         return {
             id,
             data: {
@@ -106,6 +109,17 @@ async function fetchSupabaseProposal(proposalId) {
                 game_obj_1: objPoints[0] || '',
                 game_obj_2: objPoints[1] || '',
                 game_obj_3: objPoints[2] || '',
+                game_objective: a.game_objective || (a.objectives_data && a.objectives_data.objective) || '',
+                // Key pillars (the 3 colored boxes on the Objective slide)
+                key_title1: keyTitles[0] || '',
+                key_title2: keyTitles[1] || '',
+                key_title3: keyTitles[2] || '',
+                key_description1: keyDescs[0] || '',
+                key_description2: keyDescs[1] || '',
+                key_description3: keyDescs[2] || '',
+                game_cover: a.game_cover_url || '',
+                game_url: a.game_url || '',
+                special_images: Array.isArray(a.special_image_urls) ? a.special_image_urls : [],
                 format: a.format || 'activity',
                 program_modules: a.program_modules || [],
                 program_post: a.program_post || null,
