@@ -458,15 +458,24 @@ const aiRateLimit = rateLimit({
     message: { error: "Too many requests, try again later" },
 });
 
+// Accepts either a Firebase ID token (old BD tool) or a Supabase access token (CRM at crm.eskoops.com).
 const verifyFirebaseToken = async (req, res, next) => {
     const token = req.headers.authorization?.split("Bearer ")[1];
     if (!token) return res.status(401).json({ error: "Unauthorized" });
     try {
         req.user = await admin.auth().verifyIdToken(token);
-        next();
-    } catch {
-        return res.status(401).json({ error: "Invalid token" });
-    }
+        return next();
+    } catch { /* not a Firebase token — try Supabase */ }
+    try {
+        const r = await fetch(`${process.env.SUPABASE_URL}/auth/v1/user`, {
+            headers: { apikey: process.env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${token}` },
+        });
+        if (r.ok) {
+            const u = await r.json();
+            if (u && u.id) { req.user = { uid: `sb:${u.id}`, email: u.email }; return next(); }
+        }
+    } catch { /* fall through */ }
+    return res.status(401).json({ error: "Invalid token" });
 };
 
 app.post("/api/ai/chat", verifyFirebaseToken, aiRateLimit, async (req, res) => {
