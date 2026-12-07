@@ -60,7 +60,14 @@ async function fetchSupabaseProposal(proposalId) {
     if (!proposals || proposals.length === 0) throw new Error(`Proposal ${proposalId} not found in Supabase`);
     const proposal = proposals[0];
 
-    const selectedGames = Array.isArray(proposal.selected_games) ? proposal.selected_games : [];
+    const selectedGames = (Array.isArray(proposal.selected_games) ? proposal.selected_games : [])
+        .map((sg, i) => ({ sg, i }))
+        .sort((x, y) => {
+            const ox = Number.isFinite(Number(x.sg.order)) ? Number(x.sg.order) : x.i;
+            const oy = Number.isFinite(Number(y.sg.order)) ? Number(y.sg.order) : y.i;
+            return ox - oy || x.i - y.i;
+        })
+        .map((x) => x.sg);
     const activityIds = selectedGames.map((sg) => sg.tb_activity_id).filter(Boolean);
 
     // 2. Fetch tb_activities for the selected games
@@ -214,7 +221,14 @@ async function fetchSupabaseProposal(proposalId) {
             ? proposal.custom_notes
             : (typeof proposal.custom_notes === 'string' ? JSON.parse(proposal.custom_notes) : []);
     } catch (e) { rawNotes = []; }
-    const normalizedNotes = rawNotes.map((n) => ({ id: n.game_id || n.id, note: n.note || '', image: n.image || '' }));
+    // Migrated notes reference old Firestore game ids -> map them to tb_activities UUIDs via firestore_id
+    const fsToUuid = {};
+    activities.forEach((a) => { if (a.firestore_id) fsToUuid[a.firestore_id] = a.id; });
+    const normalizedNotes = rawNotes.map((n) => {
+        const rawId = n.game_id || n.id;
+        const id = actMap[rawId] ? rawId : (fsToUuid[rawId] || rawId);
+        return { id, note: n.note || '', image: n.image || '' };
+    });
 
     // 7. Build the data object matching generator's expected shape
     const pricing = proposal.pricing || {};
@@ -223,10 +237,21 @@ async function fetchSupabaseProposal(proposalId) {
     const addonFee = pricing.addon_fee;
     const addonDesc = pricing.addon_description || '';
     const oneDayFac = pricing.one_day_facilitation;
+    const _ipDays = proposal.inperson_info && (proposal.inperson_info.days === 2 || proposal.inperson_info.days === '2');
+    const oneDayEnabled = !!proposal.is_inperson && _ipDays && (
+        pricing.one_day_fac_enabled !== undefined ? !!pricing.one_day_fac_enabled : Number(oneDayFac) > 0
+    );
 
     const objs = proposal.objectives || {};
-    // default_objective_info may be a string or array; generator uses it as an array
-    let defObjInfo = objs.default_objective_info || '';
+    // Two stored shapes: migrated rows use {default, default_info, custom, custom_info};
+    // CRM-created rows use {default_objective, default_objective_info, custom_objective, custom_objective_info}.
+    const objDefault = objs.default_objective !== undefined ? objs.default_objective : objs.default;
+    const objCustom = objs.custom_objective !== undefined ? objs.custom_objective : objs.custom;
+    const objCustomInfo = objs.custom_objective_info !== undefined ? objs.custom_objective_info : objs.custom_info;
+    // default info may be a string or array; generator uses it as an array
+    let defObjInfo = (objs.default_objective_info !== undefined && objs.default_objective_info !== '')
+        ? objs.default_objective_info
+        : (objs.default_info || '');
     if (typeof defObjInfo === 'string') {
         // Try to parse as JSON array, else wrap in array
         try { defObjInfo = JSON.parse(defObjInfo); } catch (e) {
@@ -246,10 +271,10 @@ async function fetchSupabaseProposal(proposalId) {
         display_month_only: !!(proposal.display_options && proposal.display_options.display_month_only),
         on_actuals: !!(proposal.display_options && proposal.display_options.on_actuals),
         remove_program_flow: !!(proposal.display_options && proposal.display_options.remove_program_flow),
-        default_objective: !!(objs.default_objective),
+        default_objective: !!objDefault,
         default_objective_info: defObjInfo,
-        custom_objective: !!(objs.custom_objective),
-        custom_objective_info: objs.custom_objective_info || '',
+        custom_objective: !!objCustom,
+        custom_objective_info: objCustomInfo || '',
         pricing: {
             facilitation_fee: {
                 facilitation: Number(facFee) || 0,
@@ -258,17 +283,33 @@ async function fetchSupabaseProposal(proposalId) {
                     description: addonDesc,
                     fee: Number(addonFee) || 0,
                 },
-                one_day: oneDayFac ? { enabled: true, fee: Number(oneDayFac) } : { enabled: false, fee: 0 },
+                // Old tool: one_day only when inperson && 2 days && checkbox enabled (Proposal.js:1688).
+                // CRM rows carry one_day_fac_enabled; migrated rows only have a non-zero fee when it was enabled.
+                one_day: (oneDayEnabled && Number(oneDayFac) > 0) ? { enabled: true, fee: Number(oneDayFac) } : { enabled: false, fee: 0 },
             },
             material_cost_games: Number(pricing.material_cost_games) || 0,
             material_cost_fees,  // ← ARRAY: one entry per selected game
         },
     };
 
-    // Fetch objectives from Firestore (same as old path — shared resource)
-    const objs_snap = await db.collection('objectives').doc('L01kupuf27xPC4ZdDsq4').get();
+    // Objective images: read from Supabase pricing_config('objectives'); Firestore only as a fallback.
+    let objs_data = null;
+    try {
+        const oRes = await fetch(
+            `${SUPABASE_URL}/rest/v1/pricing_config?config_key=eq.objectives&select=config_value&limit=1`,
+            { headers }
+        );
+        if (oRes.ok) {
+            const rows = await oRes.json();
+            if (rows && rows[0] && rows[0].config_value) objs_data = rows[0].config_value;
+        }
+    } catch (e) { /* fall through */ }
+    if (!objs_data) {
+        const objs_snap = await db.collection('objectives').doc('L01kupuf27xPC4ZdDsq4').get();
+        objs_data = objs_snap.data();
+    }
 
-    return { data, game_data, objs_data: objs_snap.data() };
+    return { data, game_data, objs_data };
 }
 
 app.get("/api/generate/:id", async (req, res) => {
