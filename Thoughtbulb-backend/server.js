@@ -511,10 +511,14 @@ app.post("/api/ai/image", verifyFirebaseToken, aiRateLimit, async (req, res) => 
         let data;
         if (background === "transparent") {
             // Transparent icons: gpt-image-1.5, falling back to gpt-image-1 (both support transparent backgrounds)
-            for (const model of ["gpt-image-1.5", "gpt-image-1"]) {
+            // gpt-image-1 has been retired by OpenAI; try current models, keep every error for diagnosis
+            const errs = [];
+            for (const model of ["gpt-image-1.5", "gpt-image-2", "gpt-image-1"]) {
                 data = await callOpenAI({ model, prompt, n: 1, size: "1024x1024", quality: "medium", background: "transparent" });
                 if (!data.error) break;
+                errs.push(`${model}: ${data.error.message || JSON.stringify(data.error)}`);
             }
+            if (data.error) data = { error: { message: errs.join(" | ") } };
         } else {
             data = await callOpenAI({ model: "gpt-image-2", prompt: prompt, n: 1, size: imageSize });
         }
