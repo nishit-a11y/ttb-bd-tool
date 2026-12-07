@@ -11,5 +11,8 @@
       "maxDuration": 60,
       "memory": 1024
     }
-  }
+  },
+  "regions": [
+    "bom1"
+  ]
 }
