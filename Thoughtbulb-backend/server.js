@@ -452,11 +452,19 @@ const aiRateLimit = rateLimit({
     windowMs: 60 * 1000, //60 seconds
     max: 6,
     keyGenerator: (req) => req.user.uid,
+    // CRM background jobs (Gmail sync) authenticate server-to-server and are not user-rate-limited
+    skip: (req) => req.user && req.user.uid === "crm-service",
     message: { error: "Too many requests, try again later" },
 });
 
 // Accepts either a Firebase ID token (old BD tool) or a Supabase access token (CRM at crm.eskoops.com).
 const verifyFirebaseToken = async (req, res, next) => {
+    // Server-to-server calls from the CRM (scheduled Gmail sync) — both projects hold the same Supabase service key
+    const svc = req.headers["x-service-key"];
+    if (svc && process.env.SUPABASE_SERVICE_KEY && svc === process.env.SUPABASE_SERVICE_KEY) {
+        req.user = { uid: "crm-service" };
+        return next();
+    }
     const token = req.headers.authorization?.split("Bearer ")[1];
     if (!token) return res.status(401).json({ error: "Unauthorized" });
     try {
