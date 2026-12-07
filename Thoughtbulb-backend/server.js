@@ -303,13 +303,10 @@ async function fetchSupabaseProposal(proposalId) {
             const rows = await oRes.json();
             if (rows && rows[0] && rows[0].config_value) objs_data = rows[0].config_value;
         }
-    } catch (e) { /* fall through */ }
-    if (!objs_data) {
-        const objs_snap = await db.collection('objectives').doc('L01kupuf27xPC4ZdDsq4').get();
-        objs_data = objs_snap.data();
-    }
+    } catch (e) { console.warn('[fetchSupabaseProposal] objectives config not loaded', e.message); }
 
-    return { data, game_data, objs_data };
+    // Supabase-only: no Firestore reads on this path
+    return { data, game_data, objs_data: objs_data || {} };
 }
 
 app.get("/api/generate/:id", async (req, res) => {
@@ -518,7 +515,14 @@ app.post("/api/ai/image", verifyFirebaseToken, aiRateLimit, async (req, res) => 
                 if (!data.error) break;
                 errs.push(`${model}: ${data.error.message || JSON.stringify(data.error)}`);
             }
-            if (data.error) data = { error: { message: errs.join(" | ") } };
+            if (data.error) {
+                // No transparent-capable model on this key: render on plain white; the CRM client removes the white
+                // background (flood fill from the edges) before trimming/centring the icon.
+                const whitePrompt = String(prompt).replace(/fully transparent background|transparent background/gi, "plain solid pure white (#FFFFFF) background") +
+                    " The background must be a flat, solid pure white (#FFFFFF) with no shadow, gradient or texture around the object.";
+                data = await callOpenAI({ model: "gpt-image-2", prompt: whitePrompt, n: 1, size: "1024x1024" });
+                if (data.error) data = { error: { message: errs.concat(`gpt-image-2 (white): ${data.error.message || ""}`).join(" | ") } };
+            }
         } else {
             data = await callOpenAI({ model: "gpt-image-2", prompt: prompt, n: 1, size: imageSize });
         }
