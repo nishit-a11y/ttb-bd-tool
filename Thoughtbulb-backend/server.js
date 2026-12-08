@@ -397,7 +397,7 @@ app.post("/api/pitch", async (req, res) => {
         const byId = {}; rows.forEach((a) => { byId[a.id] = a; });
         const game_data = ids.filter((id) => byId[id]).map((id) => {
             const g = activityToGame(id, byId[id]);
-            g.data.case_studies = Array.isArray(caseStudies[id]) ? caseStudies[id].slice(0, 2) : [];
+            g.data.case_studies = Array.isArray(caseStudies[id]) ? caseStudies[id].slice(0, 3) : [];
             return g;
         });
         const allVirtual = rows.length && rows.every((a) => String(a.game_type || "").toLowerCase() === "virtual");
