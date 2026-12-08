@@ -1,0 +1,19 @@
+{{#each data.case_studies}}
+<div class="page" style="position: relative; overflow: hidden; background: linear-gradient(150deg, #FFF7F0 0%, #F5F9FF 100%); font-family: Nunito, sans-serif; color: #002F59;">
+  <div style="position: absolute; left: 0; top: 0; width: 10px; height: 100%; background: {{../strip_color}};"></div>
+  <div style="position: absolute; left: 44px; top: 44px; width: 470px; height: 520px; border-radius: 22px; overflow: hidden; background: #E8EDF4 url('{{hero}}') center / cover no-repeat; box-shadow: 0 12px 30px rgba(0, 47, 89, .16);"></div>
+  <div style="position: absolute; left: 550px; top: 50px; right: 48px; bottom: 40px; display: flex; flex-direction: column;">
+    <div style="font-size: 12px; font-weight: 900; letter-spacing: .16em; color: #FF8A00; text-transform: uppercase;">Case study · {{../data.game_name}}</div>
+    {{#if logo}}<img src="{{logo}}" style="height: 40px; max-width: 200px; object-fit: contain; align-self: flex-start; margin-top: 14px;" />{{/if}}
+    <div style="font-size: 30px; font-weight: 900; line-height: 1.12; margin-top: 12px;">{{client}}{{#if industry}} <span style="font-size: 13px; font-weight: 800; color: {{../strip_color}}; background: #fff; border: 1.5px solid {{../strip_color}}; border-radius: 999px; padding: 2px 10px; vertical-align: 6px;">{{industry}}</span>{{/if}}</div>
+    <div style="font-size: 17px; font-weight: 800; color: #3d5878; margin-top: 6px; line-height: 1.3;">{{title}}</div>
+    {{#if excerpt}}<div style="font-size: 14.5px; line-height: 1.55; color: #334155; margin-top: 14px;">{{excerpt}}</div>{{/if}}
+    {{#if results.length}}
+    <div style="display: flex; flex-direction: column; gap: 7px; margin-top: 16px;">
+      {{#each results}}<div style="display: flex; gap: 9px; font-size: 13.5px; font-weight: 700; line-height: 1.35;"><span style="color: {{../../strip_color}}; flex: 0 0 auto;">●</span><span>{{this}}</span></div>{{/each}}
+    </div>
+    {{/if}}
+    <a href="https://www.thethoughtbulb.com/case-studies/{{slug}}" target="_blank" style="margin-top: auto; font-size: 13px; font-weight: 800; color: #FF8A00; text-decoration: none;">Read the full story → thethoughtbulb.com/case-studies/{{slug}}</a>
+  </div>
+</div>
+{{/each}}

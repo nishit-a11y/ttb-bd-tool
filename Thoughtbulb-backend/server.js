@@ -35,6 +35,56 @@ const db = admin.firestore();
 // ── UUID detection (Supabase proposals use UUID format) ──────────────────────
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// tb_activities row -> the game shape generator.js expects (shared by proposals and pitch decks)
+function activityToGame(id, a) {
+    if (!a) return { id, data: {} };
+    const outcomes = (a.outcomes_data && a.outcomes_data.outcomes) || [];
+    const objPoints = (a.objectives_data && a.objectives_data.points) || [];
+    const ws = a.welcome_slide || {};
+    const dd = a.description_data || {};
+    const keyTitles = Array.isArray(dd.title) ? dd.title : [];
+    const keyDescs = Array.isArray(dd.description) ? dd.description : [];
+    return {
+        id,
+        data: {
+            game_name: a.game_name || '',
+            game_tagline: a.game_tagline || '',
+            game_image: a.game_image_url || '',
+            game_image1: a.game_image1_url || '',
+            game_image2: a.game_image2_url || '',
+            game_icon: a.game_icon_url || '',
+            game_logo: a.game_logo_url || '',
+            game_welcome_image: a.game_welcome_image_url || '',
+            game_welcome: ws.welcome || '',
+            game_outcome_1: outcomes[0] || '',
+            game_outcome_2: outcomes[1] || '',
+            game_outcome_3: outcomes[2] || '',
+            game_outcome_4: outcomes[3] || '',
+            game_obj_1: objPoints[0] || '',
+            game_obj_2: objPoints[1] || '',
+            game_obj_3: objPoints[2] || '',
+            game_objective: a.game_objective || (a.objectives_data && a.objectives_data.objective) || '',
+            // Key pillars (the 3 colored boxes on the Objective slide)
+            key_title1: keyTitles[0] || '',
+            key_title2: keyTitles[1] || '',
+            key_title3: keyTitles[2] || '',
+            key_description1: keyDescs[0] || '',
+            key_description2: keyDescs[1] || '',
+            key_description3: keyDescs[2] || '',
+            game_cover: a.game_cover_url || '',
+            game_url: a.game_url || '',
+            special_images: Array.isArray(a.special_image_urls) ? a.special_image_urls : [],
+            format: a.format || 'activity',
+            program_modules: a.program_modules || [],
+            program_post: a.program_post || null,
+            // Learning model fields (from model_data JSONB column)
+            model_elements: (a.model_data && Array.isArray(a.model_data.elements)) ? a.model_data.elements : [],
+            model_type: (a.model_data && a.model_data.type) || '',
+            model_name: (a.model_data && a.model_data.name) || '',
+        },
+    };
+}
+
 // ── Fetch proposal + game data from Supabase (for new CRM proposals) ─────────
 async function fetchSupabaseProposal(proposalId) {
     const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -88,55 +138,7 @@ async function fetchSupabaseProposal(proposalId) {
     const actMap = {};
     activities.forEach((a) => { actMap[a.id] = a; });
 
-    const game_data = activityIds.map((id) => {
-        const a = actMap[id];
-        if (!a) return { id, data: {} };
-        const outcomes = (a.outcomes_data && a.outcomes_data.outcomes) || [];
-        const objPoints = (a.objectives_data && a.objectives_data.points) || [];
-        const ws = a.welcome_slide || {};
-        const dd = a.description_data || {};
-        const keyTitles = Array.isArray(dd.title) ? dd.title : [];
-        const keyDescs = Array.isArray(dd.description) ? dd.description : [];
-        return {
-            id,
-            data: {
-                game_name: a.game_name || '',
-                game_tagline: a.game_tagline || '',
-                game_image: a.game_image_url || '',
-                game_image1: a.game_image1_url || '',
-                game_image2: a.game_image2_url || '',
-                game_icon: a.game_icon_url || '',
-                game_logo: a.game_logo_url || '',
-                game_welcome_image: a.game_welcome_image_url || '',
-                game_welcome: ws.welcome || '',
-                game_outcome_1: outcomes[0] || '',
-                game_outcome_2: outcomes[1] || '',
-                game_outcome_3: outcomes[2] || '',
-                game_outcome_4: outcomes[3] || '',
-                game_obj_1: objPoints[0] || '',
-                game_obj_2: objPoints[1] || '',
-                game_obj_3: objPoints[2] || '',
-                game_objective: a.game_objective || (a.objectives_data && a.objectives_data.objective) || '',
-                // Key pillars (the 3 colored boxes on the Objective slide)
-                key_title1: keyTitles[0] || '',
-                key_title2: keyTitles[1] || '',
-                key_title3: keyTitles[2] || '',
-                key_description1: keyDescs[0] || '',
-                key_description2: keyDescs[1] || '',
-                key_description3: keyDescs[2] || '',
-                game_cover: a.game_cover_url || '',
-                game_url: a.game_url || '',
-                special_images: Array.isArray(a.special_image_urls) ? a.special_image_urls : [],
-                format: a.format || 'activity',
-                program_modules: a.program_modules || [],
-                program_post: a.program_post || null,
-                // Learning model fields (from model_data JSONB column)
-                model_elements: (a.model_data && Array.isArray(a.model_data.elements)) ? a.model_data.elements : [],
-                model_type: (a.model_data && a.model_data.type) || '',
-                model_name: (a.model_data && a.model_data.name) || '',
-            },
-        };
-    });
+    const game_data = activityIds.map((id) => activityToGame(id, actMap[id]));
 
     // 4. Fetch person_per_team from pricing_config (same table the CRM uses)
     let person_per_team = 10; // safe fallback
@@ -376,6 +378,47 @@ app.get("/api/preview/:id", async (req, res) => {
         res.send(html);
     } catch (error) {
         res.status(500).send('Preview error: ' + error.toString() + '\n' + (error.stack || ''));
+    }
+});
+
+// ── Pitch deck (CRM "Pitch" section): the proposal's activity slides only — no cover, objectives, flow or pricing —
+//    plus case-study slides after each activity. Called server-to-server by the CRM.
+app.post("/api/pitch", async (req, res) => {
+    try {
+        const svc = req.headers["x-service-key"];
+        if (!svc || !process.env.SUPABASE_SERVICE_KEY || svc !== process.env.SUPABASE_SERVICE_KEY) return res.status(401).send("Unauthorized");
+        const ids = (Array.isArray(req.body && req.body.ids) ? req.body.ids : []).filter((x) => UUID_REGEX.test(String(x))).slice(0, 12);
+        if (!ids.length) return res.status(400).send("No activities");
+        const caseStudies = (req.body && req.body.case_studies) || {};
+        const headers = { apikey: process.env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${process.env.SUPABASE_SERVICE_KEY}` };
+        const r = await fetch(`${process.env.SUPABASE_URL}/rest/v1/tb_activities?id=in.(${ids.map((i) => `"${i}"`).join(",")})&select=*`, { headers });
+        if (!r.ok) throw new Error("tb_activities fetch failed: " + r.status);
+        const rows = await r.json();
+        const byId = {}; rows.forEach((a) => { byId[a.id] = a; });
+        const game_data = ids.filter((id) => byId[id]).map((id) => {
+            const g = activityToGame(id, byId[id]);
+            g.data.case_studies = Array.isArray(caseStudies[id]) ? caseStudies[id].slice(0, 2) : [];
+            return g;
+        });
+        const allVirtual = rows.length && rows.every((a) => String(a.game_type || "").toLowerCase() === "virtual");
+        const day = { date: "", time: "Full Day", participants: 30 };
+        const data = {
+            pitch: true,
+            company_name: "", company_logo: "",
+            inperson: !allVirtual, virtual: !!allVirtual,
+            inperson_info: { days: 1, location: "", day1: { ...day }, day2: { ...day } },
+            virtual_info: { days: 1, day1: { ...day, time: "Extended" }, day2: { ...day, time: "Extended" } },
+            game: game_data.map((g) => g.id),
+            custom_notes: "[]",
+            display_month_only: false, on_actuals: false, remove_program_flow: true,
+            default_objective: false, default_objective_info: [], custom_objective: false, custom_objective_info: "",
+            pricing: { facilitation_fee: { facilitation: 0, travel_stay_meals: 0, addons: { description: "", fee: 0 }, one_day: { enabled: false, fee: 0 } }, material_cost_games: 0, material_cost_fees: game_data.map(() => 0) },
+        };
+        const html = await gen.generate(data, {}, game_data, true);
+        if (!html) return res.status(500).send("generate() returned empty");
+        res.set("Content-Type", "text/html; charset=utf-8").send(html);
+    } catch (error) {
+        res.status(500).send("Pitch error: " + error.toString());
     }
 });
 

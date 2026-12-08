@@ -182,3 +182,11 @@ try {
   console.log('addons-slide.hbs not found', e.message);
   hbs.registerPartial('addonsSlide', ''); // never break proposal generation
 }
+
+// ---- Pitch mode: case-study slides shown after each activity (CRM "Pitch" section, no pricing pages)
+try {
+  hbs.registerPartial('pitchCaseStudies', _fs.readFileSync(_path.join(__dirname, 'pitch-case-studies.hbs'), 'utf8'));
+} catch (e) {
+  console.log('pitch-case-studies.hbs not found', e.message);
+  hbs.registerPartial('pitchCaseStudies', '');
+}

@@ -29,6 +29,7 @@
 </script>
 
 
+{{#unless pitch}}
   <!-- Page 1 -->
   <div class="page" style="
         background: url('https://api.bd.eskoops.com/assets/pngAssets/NEW_BG/BG1.jpg');
@@ -2308,7 +2309,9 @@ font-weight: 800;
   {{/each}} --}}
 
 
+{{/unless}}
 {{#each selected_games}}
+{{#if @root.pitch}}<div class="pitch-marker" data-name="{{data.game_name}}" data-video="{{data.game_url}}" style="display:none"></div>{{/if}}
 
 {{#if (progReady prog)}}
 {{> progSlides}}
@@ -2566,7 +2569,9 @@ font-weight: 800;
   </div>
   {{/if}}
 
+{{#if @root.pitch}}{{> pitchCaseStudies}}{{/if}}
   {{/each}}
+{{#unless pitch}}
 
 
 
@@ -3544,6 +3549,7 @@ Summary</p>
     </div>
     </div>
   </div>
+{{/unless}}
 </body>
 
 </html>
